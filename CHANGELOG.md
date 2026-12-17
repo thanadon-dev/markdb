@@ -2,6 +2,12 @@
 
 All notable changes to MarkDB. Release notes are written in Thai.
 
+## [v0.3.7](https://github.com/thanadon-dev/markdb/releases/tag/v0.3.7) — 2026-12-17
+
+### ดีขึ้น
+
+- **Truncate preset ถามก่อนเมื่อชน foreign key** — ถ้าตารางใน preset มีตารางอื่นที่มี foreign key ชี้เข้ามา (Postgres ปฏิเสธการล้าง) แอปจะแสดงรายชื่อตารางเหล่านั้น แล้วถามว่าจะล้างตัวที่อ้างอิงเข้ามาด้วยไหม ถ้าตกลงจะล้างทั้งชุดในคำสั่งเดียว (พังแล้วไม่มีตารางไหนถูกล้าง) ถ้าไม่ตกลงก็ไม่มีอะไรถูกล้าง ตารางที่เพิ่มมาไม่ถูกบันทึกลง preset
+
 ## [v0.3.6](https://github.com/thanadon-dev/markdb/releases/tag/v0.3.6) — 2026-12-17
 
 ### ใหม่

@@ -921,6 +921,8 @@ function TruncModal({
   const [filter, setFilter] = useState("");
   const [confirm, setConfirm] = useState("");
   const [err, setErr] = useState("");
+  /** ตารางที่มี FK ชี้เข้ามา (นอก preset) — โผล่เมื่อ TRUNCATE ชน FK เพื่อถามว่าจะล้างด้วยไหม */
+  const [refs, setRefs] = useState<TableInfo[] | null>(null);
 
   const conn = (id: string) => conns.find((c) => c.id === id);
   const name = (id: string) => conn(id)?.name ?? "(connection ถูกลบแล้ว)";
@@ -933,7 +935,7 @@ function TruncModal({
       missing: p.tables.filter((id) => !all.some((t) => tid(t) === id)),
     };
   };
-  const go = (v: TruncView) => (setView(v), setErr(""), setConfirm(""), setFilter(""));
+  const go = (v: TruncView) => (setView(v), setErr(""), setConfirm(""), setFilter(""), setRefs(null));
 
   const newPreset = () => {
     const c = conns.find((x) => x.id === first && live[x.id]) ?? conns.find((x) => live[x.id]);
@@ -947,17 +949,29 @@ function TruncModal({
     go({ k: "list" });
   };
 
-  const run = async (p: TruncPreset) => {
-    const { found } = resolve(p);
+  const run = async (p: TruncPreset, extra: TableInfo[] = []) => {
+    const ts = [...resolve(p).found, ...extra];
     setBusy(true);
     setErr("");
     try {
-      await invoke("truncate_many", { conn: p.conn, tables: found.map(qname) });
-      found.forEach((t) => logIt({ kind: "truncate", table: qname(t) }, p.conn));
+      await invoke("truncate_many", { conn: p.conn, tables: ts.map(qname) });
+      ts.forEach((t) => logIt({ kind: "truncate", table: qname(t) }, p.conn));
       done(p.conn);
-      go({ k: "done", p, n: found.length });
+      go({ k: "done", p, n: ts.length });
     } catch (e) {
-      setErr(String(e));
+      const msg = String(e);
+      // ชน FK: หาตารางที่อ้างอิงเข้ามา แล้วถามว่าจะล้างด้วยไหม (ไม่ล้างเองเงียบ ๆ)
+      if (!extra.length && /referenced in a foreign key/i.test(msg)) {
+        try {
+          const have = new Set(ts.map(tid));
+          const r = await invoke<[string, string][]>("truncate_refs", { conn: p.conn, tables: ts.map(qname) });
+          const more = r.filter(([s, n]) => !have.has(`${s}.${n}`)).map(([schema, name]) => ({ schema, name, kind: "table" }));
+          if (more.length) return setRefs(more);
+        } catch {
+          /* หาไม่ได้ก็โชว์ error เดิม */
+        }
+      }
+      setErr(msg);
     } finally {
       setBusy(false);
     }
@@ -1058,6 +1072,15 @@ function TruncModal({
           {missing.length > 0 && <div>ไม่พบ (ข้าม): {missing.join(", ")}</div>}
           <div>ทุกแถวในตารางเหล่านี้จะหายหมด โครงสร้างยังอยู่ — กู้คืนไม่ได้ ควร Backup ก่อน</div>
         </div>
+        {refs && (
+          <div className="warn">
+            <div>
+              มี {refs.length} ตารางนอก preset ที่มี foreign key ชี้มาที่ตารางข้างบน จึงล้างไม่ได้ถ้าไม่ล้างตัวเหล่านี้ด้วย:
+            </div>
+            <div className="path">{refs.map(tid).join(", ")}</div>
+            <div>จะล้างตารางเหล่านี้ด้วยไหม? (ข้อมูลในตารางเหล่านี้จะหายหมดเช่นกัน — preset ไม่ถูกแก้)</div>
+          </div>
+        )}
         <p className="syncconfirm">
           พิมพ์ <b>{name(p.conn)}</b> เพื่อยืนยัน
         </p>
@@ -1065,7 +1088,7 @@ function TruncModal({
           autoFocus
           value={confirm}
           onChange={(e) => setConfirm(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && ok && run(p)}
+          onKeyDown={(e) => e.key === "Enter" && ok && !refs && run(p)}
         />
       </>
     );
@@ -1074,9 +1097,20 @@ function TruncModal({
         <button className="btn sm" onClick={() => go({ k: "list" })} disabled={busy}>
           ย้อนกลับ
         </button>
-        <button className="btn primary sm danger" disabled={!ok} onClick={() => run(p)}>
-          {busy ? "กำลังล้าง…" : `ล้าง ${found.length} ตาราง`}
-        </button>
+        {refs ? (
+          <>
+            <button className="btn sm" onClick={() => setRefs(null)} disabled={busy}>
+              ไม่ล้างตัวที่อ้างอิง
+            </button>
+            <button className="btn primary sm danger" disabled={!ok} onClick={() => run(p, refs)}>
+              {busy ? "กำลังล้าง…" : `ล้างรวมตารางที่อ้างอิง (${found.length + refs.length} ตาราง)`}
+            </button>
+          </>
+        ) : (
+          <button className="btn primary sm danger" disabled={!ok} onClick={() => run(p)}>
+            {busy ? "กำลังล้าง…" : `ล้าง ${found.length} ตาราง`}
+          </button>
+        )}
       </>
     );
   } else if (view.k === "done") {

@@ -1149,6 +1149,36 @@ async fn truncate_many(conn: String, tables: Vec<String>,
     Ok(tables.len())
 }
 
+/// ตารางที่มี foreign key ชี้มาที่ตารางในชุด (ต่อทอดไปเรื่อย ๆ) คืน (schema, name) รวมตารางในชุดเองด้วย
+/// ไว้ให้ UI ถามว่าจะล้างตัวที่อ้างอิงมาด้วยไหม เมื่อ TRUNCATE ชน FK — เฉพาะ Postgres (Redshift ไม่บังคับ FK)
+#[tauri::command]
+async fn truncate_refs(conn: String, tables: Vec<String>,
+    state: tauri::State<'_, AppState>) -> R<Vec<(String, String)>> {
+    if other(&state, &conn).await.is_some() {
+        return Ok(Vec::new());
+    }
+    let d = db(&state, &conn).await?;
+    if d.engine == Engine::Redshift || tables.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seeds = tables
+        .iter()
+        .map(|t| format!("select '{}'::regclass::oid", t.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(" union ");
+    let sql = format!(
+        "with recursive r(oid) as (
+           {seeds}
+           union
+           select c.conrelid from pg_constraint c join r on c.confrelid = r.oid where c.contype = 'f'
+         )
+         select n.nspname::text, c.relname::text from r
+         join pg_class c on c.oid = r.oid join pg_namespace n on n.oid = c.relnamespace
+         order by 1, 2"
+    );
+    sqlx::query_as(sql.as_str()).fetch_all(&d.pool).await.map_err(err)
+}
+
 fn op_sql(op: &str, table: &str) -> R<String> {
     Ok(match op {
         "truncate" => format!("TRUNCATE TABLE {}", table),
@@ -2049,6 +2079,7 @@ pub fn run() {
             delete_row,
             table_op,
             truncate_many,
+            truncate_refs,
             run_query,
             export_csv,
             export_sql,
