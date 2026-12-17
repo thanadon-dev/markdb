@@ -3767,3 +3767,10 @@ div.syncrow .check {
   font-size: 10px;
   letter-spacing: 0;
 }
+
+/* ---------- Truncate preset ---------- */
+
+.truncbtns {
+  display: flex;
+  gap: 6px;
+}

@@ -2,6 +2,12 @@
 
 All notable changes to MarkDB. Release notes are written in Thai.
 
+## [v0.3.6](https://github.com/thanadon-dev/markdb/releases/tag/v0.3.6) — 2026-12-17
+
+### ใหม่
+
+- **Truncate preset** — ตั้งชุดตารางที่จะล้างไว้ล่วงหน้า (เช่น เคลียร์ข้อมูล UAT ก่อนขึ้นใช้งานจริง) แล้วสั่งล้างทุกตารางพร้อมกันในครั้งเดียว เปิดที่ เครื่องมือ → Truncate preset สร้างแล้วยังไม่ล้างอะไรจนกว่าจะกดรัน และต้องพิมพ์ชื่อ connection ยืนยันก่อนทุกครั้ง Postgres ล้างด้วยคำสั่งเดียว ถ้าพังจะไม่มีตารางไหนถูกล้าง และตารางที่มี foreign key ถึงกันในชุดเดียวกันล้างได้ ไม่ใช้ CASCADE ตารางนอกชุดไม่โดนลบตาม
+
 ## [v0.3.5](https://github.com/thanadon-dev/markdb/releases/tag/v0.3.5) — 2026-11-16
 
 ### ใหม่

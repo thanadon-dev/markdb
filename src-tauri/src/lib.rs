@@ -1121,6 +1121,34 @@ async fn table_op(op: String, table: String, conn: String,
     Ok(p.execute(sql.as_str()).await.map_err(err)?.rows_affected())
 }
 
+/// ล้างหลายตารางในครั้งเดียว (preset) — ชื่อตารางมาจาก list_tables ที่ quote แล้วเหมือน table_op
+/// Postgres: คำสั่งเดียว `TRUNCATE a, b, c` = ทั้งหมดหรือไม่เลย และตารางที่มี FK ถึงกันในชุดเดียวกันล้างได้
+/// (ไม่ใช้ CASCADE — ตารางนอกชุดที่ชี้เข้ามาจะ error แทนที่จะโดนล้างตามไปเงียบ ๆ)
+/// Redshift / SQLite / MySQL: ล้างทีละตาราง หยุดที่ตัวแรกที่พัง
+#[tauri::command]
+async fn truncate_many(conn: String, tables: Vec<String>,
+    state: tauri::State<'_, AppState>) -> R<usize> {
+    if tables.is_empty() {
+        return Err("ไม่มีตารางให้ล้าง".into());
+    }
+    let one_by_one = |i: usize, t: &str, e: String| format!("ล้างไปแล้ว {}/{} ตาราง แล้วพังที่ {}: {}", i, tables.len(), t, e);
+    if let Some(o) = other(&state, &conn).await {
+        for (i, t) in tables.iter().enumerate() {
+            o.table_op("truncate", t).await.map_err(|e| one_by_one(i, t, e))?;
+        }
+        return Ok(tables.len());
+    }
+    let d = db(&state, &conn).await?;
+    if d.engine == Engine::Redshift {
+        for (i, t) in tables.iter().enumerate() {
+            d.pool.execute(op_sql("truncate", t)?.as_str()).await.map_err(|e| one_by_one(i, t, err(e)))?;
+        }
+    } else {
+        d.pool.execute(format!("TRUNCATE TABLE {}", tables.join(", ")).as_str()).await.map_err(err)?;
+    }
+    Ok(tables.len())
+}
+
 fn op_sql(op: &str, table: &str) -> R<String> {
     Ok(match op {
         "truncate" => format!("TRUNCATE TABLE {}", table),
@@ -2020,6 +2048,7 @@ pub fn run() {
             update_cells,
             delete_row,
             table_op,
+            truncate_many,
             run_query,
             export_csv,
             export_sql,

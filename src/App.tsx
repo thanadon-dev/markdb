@@ -877,6 +877,282 @@ function CsvModal({
 const tid = (t: { schema: string; name: string }) => `${t.schema}.${t.name}`;
 const nul = (v: string | null) => (v === null ? "NULL" : v);
 
+/* Truncate preset: ตั้งชุดตารางที่จะล้างไว้ล่วงหน้า (เช่นเคลียร์ข้อมูล UAT ก่อนขึ้นจริง)
+   สร้างแล้วยังไม่ล้างอะไร — ล้างเมื่อกดรัน + พิมพ์ชื่อ connection ยืนยันเท่านั้น */
+type TruncPreset = { id: string; name: string; conn: string; /** `schema.name` */ tables: string[] };
+const TRUNC_KEY = "markdb.truncpresets";
+const loadPresets = (): TruncPreset[] => {
+  try {
+    const v = JSON.parse(localStorage.getItem(TRUNC_KEY) || "[]");
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
+};
+
+type TruncView =
+  | { k: "list" }
+  | { k: "edit"; p: TruncPreset }
+  | { k: "run"; p: TruncPreset }
+  | { k: "done"; p: TruncPreset; n: number };
+
+function TruncModal({
+  conns,
+  live,
+  first,
+  busy,
+  setBusy,
+  close,
+  done,
+  logIt,
+}: {
+  conns: Conn[];
+  live: Record<string, Meta>;
+  first: string;
+  busy: boolean;
+  setBusy: (b: boolean) => void;
+  close: () => void;
+  done: (conn: string) => void;
+  logIt: (e: { kind: "truncate"; table: string }, conn: string) => void;
+}) {
+  const [presets, setPresets] = useState(loadPresets);
+  useEffect(() => localStorage.setItem(TRUNC_KEY, JSON.stringify(presets)), [presets]);
+  const [view, setView] = useState<TruncView>({ k: "list" });
+  const [filter, setFilter] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [err, setErr] = useState("");
+
+  const conn = (id: string) => conns.find((c) => c.id === id);
+  const name = (id: string) => conn(id)?.name ?? "(connection ถูกลบแล้ว)";
+  const tablesOf = (id: string) => (live[id]?.tables ?? []).filter((t) => t.kind === "table");
+  /** ตารางใน preset ที่ยังมีอยู่จริง + ชื่อที่หายไป */
+  const resolve = (p: TruncPreset) => {
+    const all = tablesOf(p.conn);
+    return {
+      found: all.filter((t) => p.tables.includes(tid(t))),
+      missing: p.tables.filter((id) => !all.some((t) => tid(t) === id)),
+    };
+  };
+  const go = (v: TruncView) => (setView(v), setErr(""), setConfirm(""), setFilter(""));
+
+  const newPreset = () => {
+    const c = conns.find((x) => x.id === first && live[x.id]) ?? conns.find((x) => live[x.id]);
+    if (!c) return setErr("ต้องเชื่อมต่อ connection ก่อนถึงจะเลือกตารางได้");
+    go({ k: "edit", p: { id: uid(), name: "", conn: c.id, tables: [] } });
+  };
+
+  const save = (p: TruncPreset) => {
+    const q = { ...p, name: p.name.trim() };
+    setPresets(presets.some((x) => x.id === q.id) ? presets.map((x) => (x.id === q.id ? q : x)) : [...presets, q]);
+    go({ k: "list" });
+  };
+
+  const run = async (p: TruncPreset) => {
+    const { found } = resolve(p);
+    setBusy(true);
+    setErr("");
+    try {
+      await invoke("truncate_many", { conn: p.conn, tables: found.map(qname) });
+      found.forEach((t) => logIt({ kind: "truncate", table: qname(t) }, p.conn));
+      done(p.conn);
+      go({ k: "done", p, n: found.length });
+    } catch (e) {
+      setErr(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  let body: React.ReactNode;
+  let foot: React.ReactNode;
+  if (view.k === "edit") {
+    const p = view.p;
+    const all = tablesOf(p.conn);
+    const list = all.filter((t) => tid(t).toLowerCase().includes(filter.toLowerCase()));
+    const stale = p.tables.filter((id) => !all.some((t) => tid(t) === id));
+    const set = (tables: string[]) => setView({ k: "edit", p: { ...p, tables } });
+    const toggle = (id: string) => set(p.tables.includes(id) ? p.tables.filter((x) => x !== id) : [...p.tables, id]);
+    body = (
+      <>
+        <div className="syncends">
+          <input
+            autoFocus
+            placeholder="ชื่อ preset เช่น เคลียร์ UAT"
+            value={p.name}
+            onChange={(e) => setView({ k: "edit", p: { ...p, name: e.target.value } })}
+          />
+          <span>@</span>
+          <select
+            value={p.conn}
+            onChange={(e) => setView({ k: "edit", p: { ...p, conn: e.target.value, tables: [] } })}
+          >
+            {conns
+              .filter((c) => live[c.id] || c.id === p.conn)
+              .map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name}
+                </option>
+              ))}
+          </select>
+        </div>
+        <input
+          className="syncfilter"
+          placeholder="ค้นหาตาราง…"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+        />
+        <div className="cols synclist">
+          <label className="check syncrow head">
+            <input
+              type="checkbox"
+              checked={list.length > 0 && list.every((t) => p.tables.includes(tid(t)))}
+              onChange={(e) =>
+                set(
+                  e.target.checked
+                    ? [...new Set([...p.tables, ...list.map(tid)])]
+                    : p.tables.filter((x) => !list.some((t) => tid(t) === x)),
+                )
+              }
+            />
+            เลือกทั้งหมด ({list.length}) · เลือกแล้ว {p.tables.length}
+          </label>
+          {stale.map((id) => (
+            <label key={id} className="check syncrow">
+              <input type="checkbox" checked onChange={() => toggle(id)} />
+              {id} <em>ไม่พบในฐานข้อมูล</em>
+            </label>
+          ))}
+          {list.map((t) => (
+            <label key={tid(t)} className="check syncrow">
+              <input type="checkbox" checked={p.tables.includes(tid(t))} onChange={() => toggle(tid(t))} />
+              {t.name}
+              {t.schema !== "public" && <em>{t.schema}</em>}
+            </label>
+          ))}
+        </div>
+      </>
+    );
+    foot = (
+      <>
+        <button className="btn sm" onClick={() => go({ k: "list" })}>
+          ยกเลิก
+        </button>
+        <button className="btn primary sm" disabled={!p.name.trim() || !p.tables.length} onClick={() => save(p)}>
+          บันทึก preset
+        </button>
+      </>
+    );
+  } else if (view.k === "run") {
+    const p = view.p;
+    const c = conn(p.conn);
+    const { found, missing } = resolve(p);
+    const ok = confirm === c?.name && !busy && found.length > 0;
+    body = (
+      <>
+        <div className="warn">
+          <div>
+            ล้างข้อมูล <b>{found.length} ตาราง</b> ใน <b>{name(p.conn)}</b>
+            {c?.prod && <em className="envtag prod">PROD</em>}
+          </div>
+          <div className="path">{found.map((t) => tid(t)).join(", ")}</div>
+          {missing.length > 0 && <div>ไม่พบ (ข้าม): {missing.join(", ")}</div>}
+          <div>ทุกแถวในตารางเหล่านี้จะหายหมด โครงสร้างยังอยู่ — กู้คืนไม่ได้ ควร Backup ก่อน</div>
+        </div>
+        <p className="syncconfirm">
+          พิมพ์ <b>{name(p.conn)}</b> เพื่อยืนยัน
+        </p>
+        <input
+          autoFocus
+          value={confirm}
+          onChange={(e) => setConfirm(e.target.value)}
+          onKeyDown={(e) => e.key === "Enter" && ok && run(p)}
+        />
+      </>
+    );
+    foot = (
+      <>
+        <button className="btn sm" onClick={() => go({ k: "list" })} disabled={busy}>
+          ย้อนกลับ
+        </button>
+        <button className="btn primary sm danger" disabled={!ok} onClick={() => run(p)}>
+          {busy ? "กำลังล้าง…" : `ล้าง ${found.length} ตาราง`}
+        </button>
+      </>
+    );
+  } else if (view.k === "done") {
+    body = (
+      <div className="testres ok">
+        <CheckCircle size={16} weight="fill" />
+        <span>
+          ล้างข้อมูล {view.n} ตารางใน {name(view.p.conn)} เสร็จแล้ว
+        </span>
+      </div>
+    );
+    foot = (
+      <button className="btn primary sm" onClick={() => go({ k: "list" })}>
+        ปิด
+      </button>
+    );
+  } else {
+    body = presets.length ? (
+      <div className="cols synclist">
+        {presets.map((p) => {
+          const c = conn(p.conn);
+          const off = !live[p.conn] ? "ต้องเชื่อมต่อก่อน" : c?.readonly ? "connection นี้อ่านอย่างเดียว" : "";
+          return (
+            <div key={p.id} className="syncrow">
+              <span>
+                <b>{p.name}</b> <em>{name(p.conn)} · {p.tables.length} ตาราง</em>
+              </span>
+              <span className="truncbtns">
+                <button className="btn sm" onClick={() => go({ k: "edit", p })}>
+                  แก้
+                </button>
+                <button
+                  className="btn sm"
+                  onClick={() => setPresets(presets.filter((x) => x.id !== p.id))}
+                  title="ลบ preset (ไม่แตะข้อมูลใน database)"
+                >
+                  ลบ
+                </button>
+                <button className="btn sm danger" disabled={!!off} title={off} onClick={() => go({ k: "run", p })}>
+                  รัน…
+                </button>
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    ) : (
+      <p>ยังไม่มี preset — สร้างชุดตารางที่จะล้างไว้ก่อน แล้วค่อยกดรันตอนที่พร้อม</p>
+    );
+    foot = (
+      <>
+        <button className="btn sm" onClick={close}>
+          ปิด
+        </button>
+        <button className="btn primary sm" onClick={newPreset}>
+          <Plus size={14} weight="bold" /> สร้าง preset
+        </button>
+      </>
+    );
+  }
+
+  return (
+    <div className="overlay">
+      <div className="modal wide syncmodal">
+        <Close on={() => !busy && close()} />
+        <h3>
+          <Eraser size={17} weight="duotone" /> Truncate preset
+        </h3>
+        {body}
+        {err && <p className="bad">{err}</p>}
+        <div className="modal-foot">{foot}</div>
+      </div>
+    </div>
+  );
+}
+
 /* Sync: ทำให้ตารางในปลายทางเหมือนต้นทางทั้งโครงสร้างและข้อมูล
    เลือกตาราง → ตรวจสอบ (preview ไม่เขียนอะไร) → พิมพ์ชื่อปลายทางยืนยัน → สำรองแล้ว sync */
 function SyncModal({
@@ -2386,6 +2662,7 @@ export default function App() {
   const [restoreFile, setRestoreFile] = useState<string | null>(null);
   const [csvJob, setCsvJob] = useState<CsvJob | null>(null);
   const [syncOpen, setSyncOpen] = useState(false);
+  const [truncOpen, setTruncOpen] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; msg: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [version, setVersion] = useState("");
@@ -2674,6 +2951,7 @@ export default function App() {
       if (restoreFile) return setRestoreFile(null);
       if (csvJob) return setCsvJob(null);
       if (syncOpen) return busy || setSyncOpen(false);
+      if (truncOpen) return busy || setTruncOpen(false);
       if (props) return setProps(null);
       if (exportOpen) return setExportOpen(false);
       if (erOpen) return setErOpen(false);
@@ -2682,7 +2960,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onEsc);
     return () => window.removeEventListener("keydown", onEsc);
-  }, [guard, sessConn, qOpen, toolsOpen, tblMenu, logOpen, danger, addRow, confirmDel, restoreFile, csvJob, syncOpen, busy, props, exportOpen, erOpen, form, updatesOpen, pct]);
+  }, [guard, sessConn, qOpen, toolsOpen, tblMenu, logOpen, danger, addRow, confirmDel, restoreFile, csvJob, syncOpen, truncOpen, busy, props, exportOpen, erOpen, form, updatesOpen, pct]);
 
   useEffect(() => hist.save(log), [log]);
   useEffect(() => qh.save(ranLog), [ranLog]);
@@ -3761,6 +4039,13 @@ export default function App() {
           ? say("ต้องเชื่อมต่ออย่างน้อย 2 connection (ต้นทางกับปลายทาง) ก่อน")
           : setSyncOpen(true),
       off: !connected || !pgLike(activeEngine),
+    },
+    {
+      label: "Truncate preset",
+      hint: "ชุดตารางที่ล้างพร้อมกัน — ตั้งไว้ก่อน รันเมื่อพร้อม (เช่นเคลียร์ UAT)",
+      icon: Eraser,
+      run: () => setTruncOpen(true),
+      off: !connected,
     },
     {
       label: "Sessions",
@@ -5612,6 +5897,19 @@ export default function App() {
           setBusy={setBusy}
           close={() => setSyncOpen(false)}
           done={(id) => loadMeta(id).catch(() => {})}
+        />
+      )}
+
+      {truncOpen && (
+        <TruncModal
+          conns={conns}
+          live={live}
+          first={activeConn}
+          busy={busy}
+          setBusy={setBusy}
+          close={() => setTruncOpen(false)}
+          done={(id) => loadMeta(id).catch(() => {})}
+          logIt={logIt}
         />
       )}
 
